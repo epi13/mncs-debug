@@ -152,13 +152,19 @@ def _libraries(core: Path) -> list[Path]:
     # NOTE: only narrow source roots are listed. The native launcher
     # hashes every file under each --library root on every call, so a
     # broad workspace root (mncs-test holds ~340 MB of build outputs)
-    # costs tens of seconds per invocation. The core needs mncs.test.*
-    # from mncs-test/native only; MNCS_LIBRARY_PATH can still add more.
-    for candidate in (
-        workspace / "mncs-language" / "library",
+    # costs tens of seconds per invocation. When the extracted stdlib is
+    # available, it is the sole automatic standard-library root: including
+    # the legacy in-language mirror adds the same module identities a
+    # second time, and can also mix different revisions of those contracts.
+    # Keep that legacy tree as a fallback for workspaces without mncs-stdlib.
+    candidates = [
         workspace / "MNCS-Commons" / "src" / "mncs_commons" / "mesh" / "mncs",
         workspace / "mncs-test" / "native",
-    ):
+    ]
+    if stdlib is None:
+        candidates.insert(0, workspace / "mncs-language" / "library")
+    # MNCS_LIBRARY_PATH remains an explicit way to add any additional roots.
+    for candidate in candidates:
         if candidate.is_dir() and candidate not in libraries:
             libraries.append(candidate)
     return libraries

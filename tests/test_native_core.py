@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from mncs_debug.native_core import decide, diagnostic_loop, sufficiency
+from mncs_debug.native_core import (
+    _libraries,
+    decide,
+    diagnostic_loop,
+    sufficiency,
+)
 from mncs_debug.generated.debug import (
     EvidencePresence,
     MinimizationStatus,
@@ -18,6 +25,49 @@ from mncs_debug.generated.debug import (
 
 
 RUNTIME = Path(os.environ.get("MNCS", "/home/epi13/Documents/Projects/mncs-language/target/debug/mncs"))
+
+
+class NativeCoreLibraryResolutionTests(unittest.TestCase):
+    def _workspace_core(self, workspace: Path) -> Path:
+        core = workspace / "mncs-debug/native/mncs/debug/debug.mncs"
+        core.parent.mkdir(parents=True)
+        core.touch()
+        return core
+
+    def test_extracted_stdlib_avoids_duplicate_legacy_module_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            core = self._workspace_core(workspace)
+            extracted = workspace / "mncs-stdlib/library"
+            legacy = workspace / "mncs-language/library"
+            extracted.mkdir(parents=True)
+            legacy.mkdir(parents=True)
+
+            with patch.dict(os.environ, {"MNCS_LIBRARY_PATH": ""}):
+                with patch(
+                    "mncs_debug.native_core.default_stdlib_library",
+                    return_value=extracted,
+                ):
+                    libraries = _libraries(core)
+
+            self.assertEqual(libraries, [extracted])
+            self.assertNotIn(legacy, libraries)
+
+    def test_legacy_tree_is_fallback_without_extracted_stdlib(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            core = self._workspace_core(workspace)
+            legacy = workspace / "mncs-language/library"
+            legacy.mkdir(parents=True)
+
+            with patch.dict(os.environ, {"MNCS_LIBRARY_PATH": ""}):
+                with patch(
+                    "mncs_debug.native_core.default_stdlib_library",
+                    return_value=None,
+                ):
+                    libraries = _libraries(core)
+
+            self.assertEqual(libraries, [legacy])
 
 
 @unittest.skipUnless(RUNTIME.is_file() and os.access(RUNTIME, os.X_OK), "MNCS runtime not available")
