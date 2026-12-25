@@ -17,7 +17,10 @@ mutation carries before/after fingerprints and a validation verdict.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import tempfile
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -116,55 +119,81 @@ class ContentDigestTransaction:
     """
 
     def __init__(self) -> None:
-        self._originals: list[tuple[Path, bytes]] = []
+        self._originals: dict[Path, tuple[bytes, str]] = {}
         self._committed = False
 
-    def write_bytes(
-        self,
-        path: Path,
-        new_content: bytes,
-        *,
-        expected_before_sha256: str | None,
-    ) -> dict[str, str]:
-        if path.is_symlink():
-            raise ContentDigestConflict(f"refusing to write symlink target: {path}")
-        if not path.is_file():
-            raise ContentDigestConflict(f"target is not a regular file: {path}")
-        original = path.read_bytes()
-        observed_before = hashlib.sha256(original).hexdigest()
-        if expected_before_sha256 is not None and observed_before != expected_before_sha256:
-            raise ContentDigestConflict(
-                f"stale base digest on {path}: expected {expected_before_sha256[:12]}, "
-                f"observed {observed_before[:12]}"
-            )
-        self._originals.append((path, original))
-        temporary = path.parent / f".{path.name}.{os.getpid()}.tmp"
-        temporary.write_bytes(new_content)
-        try:
-            os.replace(temporary, path)
-        except Exception:
+    @staticmethod
+    def _observe(path: Path, expected: str) -> bytes:
+        if not isinstance(expected, str) or not _SHA256_RE.fullmatch(expected):
+            raise ContentDigestConflict("a full expected SHA-256 is required")
+        if path.is_symlink() or not path.is_file():
+            raise ContentDigestConflict(f"target is not a regular non-symlink file: {path}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ContentDigestConflict(f"stale base digest on {path}")
+        return data
+
+    @classmethod
+    def _replace(cls, path: Path, payload: bytes, expected: str) -> None:
+        # Serialize cooperating writers on the parent, whose inode survives rename.
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            staged = Path(stream.name)
             try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-        after = hashlib.sha256(new_content).hexdigest()
+                stream.write(payload)
+                stream.flush()
+                os.fchmod(stream.fileno(), path.stat().st_mode & 0o777)
+                os.fsync(stream.fileno())
+                cls._observe(path, expected)
+                os.replace(staged, path)
+            finally:
+                staged.unlink(missing_ok=True)
+
+    @staticmethod
+    @contextmanager
+    def _locked(path: Path):
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def write_bytes(
+        self, path: Path, new_content: bytes, *, expected_before_sha256: str,
+    ) -> dict[str, str]:
+        path = path.absolute()
+        if self._committed or path in self._originals:
+            raise ContentDigestConflict("transaction closed or target already staged")
+        intended = hashlib.sha256(new_content).hexdigest()
+        with self._locked(path):
+            original = self._observe(path, expected_before_sha256)
+            self._replace(path, new_content, expected_before_sha256)
+            self._originals[path] = (original, intended)
+            result = self._observe(path, intended)
         return {
-            "before_sha256": observed_before,
-            "after_sha256": after,
+            "expected_before_sha256": expected_before_sha256,
+            "before_sha256": hashlib.sha256(original).hexdigest(),
+            "intended_sha256": intended,
+            "after_sha256": hashlib.sha256(result).hexdigest(),
         }
 
     def rollback(self) -> None:
-        for path, original in reversed(self._originals):
+        conflicts = []
+        for path, (original, intended) in reversed(list(self._originals.items())):
             try:
-                temporary = path.parent / f".{path.name}.{os.getpid()}.rollback.tmp"
-                temporary.write_bytes(original)
-                os.replace(temporary, path)
-            except OSError:
-                pass
-        self._originals.clear()
+                with self._locked(path):
+                    self._observe(path, intended)
+                    self._replace(path, original, intended)
+                    self._observe(path, hashlib.sha256(original).hexdigest())
+                del self._originals[path]
+            except (OSError, ContentDigestConflict) as exc:
+                conflicts.append(str(exc))
+        if conflicts:
+            raise ContentDigestConflict("rollback incomplete: " + ", ".join(conflicts))
 
     def commit(self) -> None:
+        for path, (_, intended) in self._originals.items():
+            self._observe(path, intended)
         self._committed = True
         self._originals.clear()
 

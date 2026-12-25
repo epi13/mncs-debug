@@ -205,6 +205,44 @@ class RemediateTests(unittest.TestCase):
         self.assertEqual(env2["summary"]["reconciled"], 0)
         self.assertTrue(any("semantic-change-review" in item["id"] for item in env2["escalations"]))
 
+    def test_transaction_requires_anchor_and_checks_commit_and_rollback(self):
+        path = self.target / "payload"
+        path.write_bytes(b"before")
+        base = hashlib.sha256(b"before").hexdigest()
+        tx = ContentDigestTransaction()
+        for invalid in (None, "", "x" * 64):
+            with self.assertRaises(ContentDigestConflict):
+                tx.write_bytes(path, b"bad", expected_before_sha256=invalid)
+        self.assertEqual(path.read_bytes(), b"before")
+        receipt = tx.write_bytes(path, b"after", expected_before_sha256=base)
+        self.assertEqual(receipt["expected_before_sha256"], base)
+        self.assertEqual(receipt["intended_sha256"], receipt["after_sha256"])
+        with self.assertRaises(ContentDigestConflict):
+            tx.write_bytes(path, b"again", expected_before_sha256=receipt["after_sha256"])
+        path.write_bytes(b"foreign")
+        for operation in (tx.commit, tx.rollback):
+            with self.assertRaises(ContentDigestConflict):
+                operation()
+            self.assertEqual(path.read_bytes(), b"foreign")
+        path.write_bytes(b"after")
+        tx.rollback()
+        self.assertEqual(path.read_bytes(), b"before")
+
+    def test_interrupted_replace_does_not_enroll_target(self):
+        from unittest.mock import patch
+        path = self.target / "payload"
+        path.write_bytes(b"before")
+        names = set(self.target.iterdir())
+        tx = ContentDigestTransaction()
+        with patch("mncs_debug.remediate.os.replace", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                tx.write_bytes(path, b"after", expected_before_sha256=hashlib.sha256(b"before").hexdigest())
+        self.assertEqual(set(self.target.iterdir()), names)
+        self.assertEqual(path.read_bytes(), b"before")
+        path.write_bytes(b"foreign")
+        tx.rollback()
+        self.assertEqual(path.read_bytes(), b"foreign")
+
     def test_content_digest_transaction_detects_stale_base_and_rolls_back(self) -> None:
         f1 = self.target / "a.txt"
         f2 = self.target / "b.txt"
