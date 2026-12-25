@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from mncs_debug.remediate import remediate
+from mncs_debug.remediate import (
+    ContentDigestConflict,
+    ContentDigestTransaction,
+    remediate,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,8 +28,6 @@ try:
     HAVE_JSONSCHEMA = True
 except ImportError:
     HAVE_JSONSCHEMA = False
-
-HAVE_GIT = shutil.which("git") is not None
 
 STUB_IDENTITY = "ab" * 32
 
@@ -53,34 +55,29 @@ def write_stub(path: Path, identity: str = STUB_IDENTITY) -> Path:
     return path
 
 
-def write_descriptor(path: Path, *, libraries: list[str], identity: str, source: str = "sources/mod.mncs") -> None:
+def write_descriptor(
+    path: Path,
+    *,
+    libraries: list[str],
+    identity: str,
+    source: str = "sources/mod.mncs",
+    pin_source_sha256: bool = True,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     (path.parent / "sources").mkdir(exist_ok=True)
-    (path.parent / "sources" / "mod.mncs").write_text("mncs 0.18;\nmodule stub.mod;\n", encoding="utf-8")
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": "mncs.native-application/1",
-                "module": "stub.mod",
-                "source": source,
-                "profile": "0.18",
-                "interface_identity": identity,
-                "libraries": libraries,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
-
-def git_commit(target: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(target)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(target), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(target), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
-        check=True,
-        capture_output=True,
-    )
+    src_file = path.parent / "sources" / "mod.mncs"
+    src_file.write_text("mncs 0.18;\nmodule stub.mod;\n", encoding="utf-8")
+    doc: dict[str, object] = {
+        "schema_version": "mncs.native-application/1",
+        "module": "stub.mod",
+        "source": source,
+        "profile": "0.18",
+        "interface_identity": identity,
+        "libraries": libraries,
+    }
+    if pin_source_sha256:
+        doc["source_sha256"] = hashlib.sha256(src_file.read_bytes()).hexdigest()
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
 
 class RemediateTests(unittest.TestCase):
@@ -174,14 +171,15 @@ class RemediateTests(unittest.TestCase):
         for envelope in (bad_hint, missing, bad_budget):
             self.assertEqual(envelope["schema_version"], "mncs.remediation/1")
 
-    @unittest.skipUnless(HAVE_GIT, "git not available")
-    def test_stale_identity_reconciled_when_source_clean(self) -> None:
+    def test_stale_identity_reconciled_when_source_digest_matches_without_git(self) -> None:
+        # Works in a plain non-Git directory using content-digest verification!
+        self.assertFalse((self.target / ".git").exists())
         write_descriptor(
             self.target / "native-applications" / "d.json",
             libraries=["../libs/present"],
             identity="00" * 32,
+            pin_source_sha256=True,
         )
-        git_commit(self.target)
         envelope = remediate(target=self.target, dry_run=False, mncs_path=str(self.stub))
         reconciled = [item for item in envelope["reconciliations"] if "stale-descriptor-identity" in item["id"]]
         self.assertEqual(len(reconciled), 1)
@@ -189,11 +187,9 @@ class RemediateTests(unittest.TestCase):
         reread = json.loads((self.target / "native-applications" / "d.json").read_text(encoding="utf-8"))
         self.assertEqual(reread["interface_identity"], STUB_IDENTITY)
 
-    @unittest.skipUnless(HAVE_GIT, "git not available")
-    def test_dirty_source_escalates_instead_of_refreezing(self) -> None:
+    def test_modified_or_unpinned_source_escalates_instead_of_refreezing(self) -> None:
         descriptor = self.target / "native-applications" / "d.json"
-        write_descriptor(descriptor, libraries=["../libs/present"], identity="00" * 32)
-        git_commit(self.target)
+        write_descriptor(descriptor, libraries=["../libs/present"], identity="00" * 32, pin_source_sha256=True)
         (self.target / "native-applications" / "sources" / "mod.mncs").write_text(
             "mncs 0.18;\nmodule stub.mod;\n// local edit\n", encoding="utf-8"
         )
@@ -202,6 +198,28 @@ class RemediateTests(unittest.TestCase):
         self.assertTrue(any("semantic-change-review" in item["id"] for item in envelope["escalations"]))
         reread = json.loads(descriptor.read_text(encoding="utf-8"))
         self.assertEqual(reread["interface_identity"], "00" * 32)
+
+        # Unpinned source (no source_sha256) also fails closed to semantic-change-review
+        write_descriptor(descriptor, libraries=["../libs/present"], identity="00" * 32, pin_source_sha256=False)
+        env2 = remediate(target=self.target, dry_run=False, mncs_path=str(self.stub))
+        self.assertEqual(env2["summary"]["reconciled"], 0)
+        self.assertTrue(any("semantic-change-review" in item["id"] for item in env2["escalations"]))
+
+    def test_content_digest_transaction_detects_stale_base_and_rolls_back(self) -> None:
+        f1 = self.target / "a.txt"
+        f2 = self.target / "b.txt"
+        f1.write_bytes(b"v1-a")
+        f2.write_bytes(b"v1-b")
+        h1 = hashlib.sha256(b"v1-a").hexdigest()
+        tx = ContentDigestTransaction()
+        receipt = tx.write_bytes(f1, b"v2-a", expected_before_sha256=h1)
+        self.assertEqual(receipt["before_sha256"], h1)
+        self.assertEqual(f1.read_bytes(), b"v2-a")
+        with self.assertRaises(ContentDigestConflict):
+            tx.write_bytes(f2, b"v2-b", expected_before_sha256="f" * 64)
+        tx.rollback()
+        self.assertEqual(f1.read_bytes(), b"v1-a")
+        self.assertEqual(f2.read_bytes(), b"v1-b")
 
     @unittest.skipUnless(HAVE_JSONSCHEMA and COMMONS_SCHEMA.is_file(), "remediation schema not verifiable")
     def test_envelope_matches_commons_schema(self) -> None:

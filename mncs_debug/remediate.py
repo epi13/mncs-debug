@@ -83,23 +83,90 @@ def _fingerprint(path: Path) -> str | None:
         return None
 
 
-def _run_git_clean(target: Path, relative: str) -> bool | None:
-    """Return True when the file is unmodified versus git HEAD (None unknown)."""
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_BINDING_SOURCE_SHA256_RE = re.compile(r"^SOURCE_SHA256\s*=\s*['\"]([0-9a-f]{64})['\"]\s*$", re.MULTILINE)
 
-    try:
-        completed = subprocess.run(
-            ["git", "-C", os.fspath(target), "status", "--porcelain", "--", relative],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if completed.returncode != 0:
-        return None
-    return completed.stdout.decode("utf-8", errors="replace").strip() == ""
+
+def _verify_source_digest(source: Path, pinned_sha256: Any) -> tuple[bool, str]:
+    """Verify source bytes against a pinned SHA-256 digest without requiring Git.
+
+    Returns ``(unchanged, status)`` where status is ``"verified"``, ``"modified"``,
+    ``"unpinned"``, or ``"unreadable"``.
+    """
+    if not isinstance(pinned_sha256, str) or not _SHA256_RE.match(pinned_sha256.lower()):
+        return False, "unpinned"
+    observed = _fingerprint(source)
+    if observed is None:
+        return False, "unreadable"
+    if observed.lower() == pinned_sha256.lower():
+        return True, "verified"
+    return False, "modified"
+
+
+class ContentDigestConflict(ValueError):
+    """Raised when a target file changed on disk since its observed base digest."""
+
+
+class ContentDigestTransaction:
+    """Verified content-digest file transaction with conflict detection and rollback.
+
+    Independent of Git: checks non-symlink regular-file status and exact base
+    SHA-256 before writing via atomic sibling rename, and restores every
+    committed original snapshot on rollback or post-write validation failure.
+    """
+
+    def __init__(self) -> None:
+        self._originals: list[tuple[Path, bytes]] = []
+        self._committed = False
+
+    def write_bytes(
+        self,
+        path: Path,
+        new_content: bytes,
+        *,
+        expected_before_sha256: str | None,
+    ) -> dict[str, str]:
+        if path.is_symlink():
+            raise ContentDigestConflict(f"refusing to write symlink target: {path}")
+        if not path.is_file():
+            raise ContentDigestConflict(f"target is not a regular file: {path}")
+        original = path.read_bytes()
+        observed_before = hashlib.sha256(original).hexdigest()
+        if expected_before_sha256 is not None and observed_before != expected_before_sha256:
+            raise ContentDigestConflict(
+                f"stale base digest on {path}: expected {expected_before_sha256[:12]}, "
+                f"observed {observed_before[:12]}"
+            )
+        self._originals.append((path, original))
+        temporary = path.parent / f".{path.name}.{os.getpid()}.tmp"
+        temporary.write_bytes(new_content)
+        try:
+            os.replace(temporary, path)
+        except Exception:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        after = hashlib.sha256(new_content).hexdigest()
+        return {
+            "before_sha256": observed_before,
+            "after_sha256": after,
+        }
+
+    def rollback(self) -> None:
+        for path, original in reversed(self._originals):
+            try:
+                temporary = path.parent / f".{path.name}.{os.getpid()}.rollback.tmp"
+                temporary.write_bytes(original)
+                os.replace(temporary, path)
+            except OSError:
+                pass
+        self._originals.clear()
+
+    def commit(self) -> None:
+        self._committed = True
+        self._originals.clear()
 
 
 def _derived_stdlib(target: Path) -> Path | None:
@@ -163,9 +230,13 @@ def _read_json(path: Path) -> tuple[Any, str | None]:
         return None, f"invalid JSON: {exc}"
 
 
-def _write_json(path: Path, value: Any) -> None:
+def _write_json(path: Path, value: Any, *, tx: ContentDigestTransaction | None = None, expected_before: str | None = None) -> None:
+    payload = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    if tx is not None:
+        tx.write_bytes(path, payload, expected_before_sha256=expected_before)
+        return
     temporary = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    temporary.write_bytes(payload)
     os.replace(temporary, path)
 
 
@@ -336,25 +407,21 @@ def _check_descriptor(run: _Run, relative: str, abi_cache: dict[str, tuple[str |
         return
     if observed == frozen:
         return
-    try:
-        source_scope_rel = str(source.resolve().relative_to(run.target.resolve()))
-    except ValueError:
-        source_scope_rel = None
-    clean = _run_git_clean(run.target, source_scope_rel) if source_scope_rel else None
-    if clean is True and run.hinted(relative):
+    unchanged, digest_status = _verify_source_digest(source, document.get("source_sha256"))
+    if unchanged and run.hinted(relative):
         run.reconciliations.append(
             _Item(
                 id=f"{PROVIDER_ID}:stale-descriptor-identity:{relative}",
                 check="descriptor-identity",
                 path=relative,
-                detail=f"{relative} re-freezes {frozen[:12]} to {observed[:12]} (module source unchanged)",
+                detail=f"{relative} re-freezes {frozen[:12]} to {observed[:12]} (module source digest verified)",
                 severity="error",
                 repair_class="bounded_reconciliation",
                 before=_fingerprint(path),
                 action=observed,
             )
         )
-    elif clean is True:
+    elif unchanged:
         run.escalations.append(
             _Item(
                 id=f"{PROVIDER_ID}:hint-scope-excluded:{relative}",
@@ -371,9 +438,9 @@ def _check_descriptor(run: _Run, relative: str, abi_cache: dict[str, tuple[str |
                 id=f"{PROVIDER_ID}:semantic-change-review:{relative}",
                 check="descriptor-identity",
                 path=relative,
-                detail=f"{relative} identity drift with unconfirmed module source (git: {'dirty' if clean is False else 'unknown'})",
+                detail=f"{relative} identity drift with unconfirmed module source (content-digest: {digest_status})",
                 severity="error",
-                action="review the module change, then re-freeze the descriptor identity deliberately",
+                action="review the module change, then re-freeze the descriptor identity and source_sha256 deliberately",
             )
         )
 
@@ -473,21 +540,23 @@ def _check_binding(run: _Run, abi_cache: dict[str, tuple[str | None, str | None]
         return
     if observed == frozen:
         return
-    clean = _run_git_clean(run.target, "native/mncs/debug/debug.mncs")
-    if clean is True and run.hinted(relative):
+    src_match = _BINDING_SOURCE_SHA256_RE.search(text)
+    pinned_src = src_match.group(1) if src_match is not None else None
+    unchanged, digest_status = _verify_source_digest(source, pinned_src)
+    if unchanged and run.hinted(relative):
         run.reconciliations.append(
             _Item(
                 id=f"{PROVIDER_ID}:stale-binding:{relative}",
                 check="binding-identity",
                 path=relative,
-                detail=f"{relative} regenerates {frozen[:12]} to {observed[:12]} (module source unchanged)",
+                detail=f"{relative} regenerates {frozen[:12]} to {observed[:12]} (module source digest verified)",
                 severity="error",
                 repair_class="bounded_reconciliation",
                 before=_fingerprint(path),
                 action=observed,
             )
         )
-    elif clean is True:
+    elif unchanged:
         run.escalations.append(
             _Item(
                 id=f"{PROVIDER_ID}:hint-scope-excluded:{relative}",
@@ -504,14 +573,14 @@ def _check_binding(run: _Run, abi_cache: dict[str, tuple[str | None, str | None]
                 id=f"{PROVIDER_ID}:semantic-change-review:{relative}",
                 check="binding-identity",
                 path=relative,
-                detail=f"{relative} binding drift with unconfirmed module source (git: {'dirty' if clean is False else 'unknown'})",
+                detail=f"{relative} binding drift with unconfirmed module source (content-digest: {digest_status})",
                 severity="error",
                 action="review the native core change, then regenerate the binding deliberately",
             )
         )
 
 
-def _apply_dead_libraries(run: _Run, item: _Item) -> bool:
+def _apply_dead_libraries(run: _Run, item: _Item, tx: ContentDigestTransaction) -> bool:
     path = run.target / item.path
     document, error = _read_json(path)
     if error is not None or not isinstance(document, dict) or not isinstance(document.get("libraries"), list):
@@ -520,11 +589,11 @@ def _apply_dead_libraries(run: _Run, item: _Item) -> bool:
         entry for entry in document["libraries"]
         if not isinstance(entry, str) or (path.parent / entry).is_dir()
     ]
-    _write_json(path, document)
+    _write_json(path, document, tx=tx, expected_before=item.before)
     return all((path.parent / entry).is_dir() for entry in document["libraries"] if isinstance(entry, str))
 
 
-def _apply_stdlib_entry(run: _Run, item: _Item) -> bool:
+def _apply_stdlib_entry(run: _Run, item: _Item, tx: ContentDigestTransaction) -> bool:
     path = run.target / item.path
     document, error = _read_json(path)
     if error is not None or not isinstance(document, dict) or not isinstance(document.get("libraries"), list):
@@ -540,7 +609,7 @@ def _apply_stdlib_entry(run: _Run, item: _Item) -> bool:
     if stdlib.resolve() in declared:
         return True
     document["libraries"] = [entry, *[existing for existing in document["libraries"]]]
-    _write_json(path, document)
+    _write_json(path, document, tx=tx, expected_before=item.before)
     # Validation is the toolchain observation itself: the module must admit.
     roots = [(path.parent / existing).resolve() for existing in document["libraries"] if isinstance(existing, str) and (path.parent / existing).is_dir()]
     source_rel = document.get("source")
@@ -553,18 +622,18 @@ def _apply_stdlib_entry(run: _Run, item: _Item) -> bool:
     return observed is not None
 
 
-def _apply_descriptor_identity(run: _Run, item: _Item) -> bool:
+def _apply_descriptor_identity(run: _Run, item: _Item, tx: ContentDigestTransaction) -> bool:
     path = run.target / item.path
     document, error = _read_json(path)
     if error is not None or not isinstance(document, dict):
         return False
     document["interface_identity"] = item.action
-    _write_json(path, document)
+    _write_json(path, document, tx=tx, expected_before=item.before)
     reread, reread_error = _read_json(path)
     return reread_error is None and isinstance(reread, dict) and reread.get("interface_identity") == item.action
 
 
-def _apply_binding_regeneration(run: _Run, item: _Item) -> bool:
+def _apply_binding_regeneration(run: _Run, item: _Item, tx: ContentDigestTransaction) -> bool:
     generator = run.target.parent / "mncs-language" / _GENERATOR_RELATIVE
     if not generator.is_file():
         return False
@@ -575,6 +644,7 @@ def _apply_binding_regeneration(run: _Run, item: _Item) -> bool:
 
     with tempfile.TemporaryDirectory(prefix="mncs-debug-remediate-") as directory:
         abi_path = Path(directory) / "abi.json"
+        staged_out = Path(directory) / "debug.py"
         environment = dict(os.environ)
         stdlib = _derived_stdlib(run.target)
         workspace = run.target.parent
@@ -605,7 +675,7 @@ def _apply_binding_regeneration(run: _Run, item: _Item) -> bool:
         try:
             completed = subprocess.run(
                 ["python3", os.fspath(generator), "--abi", os.fspath(abi_path),
-                 "--language", "python", "--output", os.fspath(run.target / item.path)],
+                 "--language", "python", "--output", os.fspath(staged_out)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
@@ -614,8 +684,10 @@ def _apply_binding_regeneration(run: _Run, item: _Item) -> bool:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        if completed.returncode != 0:
+        if completed.returncode != 0 or not staged_out.is_file():
             return False
+        staged_bytes = staged_out.read_bytes()
+        tx.write_bytes(run.target / item.path, staged_bytes, expected_before_sha256=item.before)
     try:
         text = (run.target / item.path).read_text(encoding="utf-8")
     except OSError:
@@ -625,15 +697,26 @@ def _apply_binding_regeneration(run: _Run, item: _Item) -> bool:
 
 
 def _apply_item(run: _Run, item: _Item) -> bool:
-    if item.id.startswith(f"{PROVIDER_ID}:dead-descriptor-library:"):
-        return _apply_dead_libraries(run, item)
-    if item.id.startswith(f"{PROVIDER_ID}:missing-stdlib-entry:"):
-        return _apply_stdlib_entry(run, item)
-    if item.id.startswith(f"{PROVIDER_ID}:stale-descriptor-identity:"):
-        return _apply_descriptor_identity(run, item)
-    if item.id.startswith(f"{PROVIDER_ID}:stale-binding:"):
-        return _apply_binding_regeneration(run, item)
-    return False
+    tx = ContentDigestTransaction()
+    try:
+        if item.id.startswith(f"{PROVIDER_ID}:dead-descriptor-library:"):
+            ok = _apply_dead_libraries(run, item, tx)
+        elif item.id.startswith(f"{PROVIDER_ID}:missing-stdlib-entry:"):
+            ok = _apply_stdlib_entry(run, item, tx)
+        elif item.id.startswith(f"{PROVIDER_ID}:stale-descriptor-identity:"):
+            ok = _apply_descriptor_identity(run, item, tx)
+        elif item.id.startswith(f"{PROVIDER_ID}:stale-binding:"):
+            ok = _apply_binding_regeneration(run, item, tx)
+        else:
+            ok = False
+        if not ok:
+            tx.rollback()
+            return False
+        tx.commit()
+        return True
+    except Exception:
+        tx.rollback()
+        raise
 
 
 def _validate_hints(hints: list[str]) -> str | None:
@@ -722,6 +805,12 @@ def remediate(
         if ok:
             run.items_done += 1
             applied.append(item)
+            # Propagate verified new base digest to subsequent items targeting the same file
+            # within this remediation run so chained repairs validate cleanly against it.
+            if item.after is not None:
+                for later in ordered:
+                    if later is not item and later.path == item.path and later.before == item.before:
+                        later.before = item.after
         else:
             run.escalations.append(
                 _Item(
