@@ -10,11 +10,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-GENERATOR_VERSION = 'mncs-host-bindings/0.2'
+GENERATOR_VERSION = 'mncs-host-bindings/0.3'
 MODULE_IDENTITY = 'mncs.debug'
-INTERFACE_IDENTITY = '5d7f604aed9013b2095a0bf7b2da6b4e34139b462b0c9292f5e6af7a018daf24'
+INTERFACE_IDENTITY = 'e33f08041b434df5de6700829bf0a6c4f6f2aaa3c6ca08909f36e0b69d504568'
 TYPED_CALL_SCHEMA_VERSION = 'mncs.typed-call/1'
-BINDING_CONTENT_IDENTITY = '52f912690c95eb8e375f97172ec1c6de7e095802f16af6a15731af2eb47dd295'
+BINDING_CONTENT_IDENTITY = 'ff9afdc8e36dad845c43c9be00272f6017d74760b67874efb821b909ecbe76e9'
 
 class BindingError(RuntimeError):
     pass
@@ -28,7 +28,14 @@ def _fields(value: Any) -> dict[str, Any]:
     if isinstance(pairs, dict):
         return pairs
     if isinstance(pairs, list):
-        return {pair[0]: pair[1] for pair in pairs if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)}
+        fields: dict[str, Any] = {}
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+                raise BindingError('typed record contains a malformed field pair')
+            if pair[0] in fields:
+                raise BindingError(f'typed record contains duplicate field {pair[0]!r}')
+            fields[pair[0]] = pair[1]
+        return fields
     raise BindingError('returned value is not a typed record')
 
 def _variant(value: Any) -> str:
@@ -1267,6 +1274,8 @@ class ProcessRequest:
     resources: ProcessResourceEnvelope
     stderr_limit: int
     stdin: bytes
+    stdin_chunk_count: int
+    stdin_chunks: tuple[Any, ...]
     stdout_limit: int
 
     def to_host_value(self) -> dict[str, Any]:
@@ -1281,6 +1290,8 @@ class ProcessRequest:
             'resources': _encode(self.resources),
             'stderr_limit': _encode(self.stderr_limit),
             'stdin': _encode(self.stdin),
+            'stdin_chunk_count': _encode(self.stdin_chunk_count),
+            'stdin_chunks': _encode(self.stdin_chunks),
             'stdout_limit': _encode(self.stdout_limit),
         }}}
 
@@ -1297,8 +1308,10 @@ class ProcessRequest:
         resources = _decode('record:ProcessResourceEnvelope', fields.get('resources'))
         stderr_limit = _decode('int', fields.get('stderr_limit'))
         stdin = _decode('sequence:byte:', fields.get('stdin'))
+        stdin_chunk_count = _decode('int', fields.get('stdin_chunk_count'))
+        stdin_chunks = _decode('sequence:sequence:byte::', fields.get('stdin_chunks'))
         stdout_limit = _decode('int', fields.get('stdout_limit'))
-        return cls(argv=argv, argv_count=argv_count, current_dir=current_dir, deadline_ms=deadline_ms, environment=environment, environment_count=environment_count, program=program, resources=resources, stderr_limit=stderr_limit, stdin=stdin, stdout_limit=stdout_limit)
+        return cls(argv=argv, argv_count=argv_count, current_dir=current_dir, deadline_ms=deadline_ms, environment=environment, environment_count=environment_count, program=program, resources=resources, stderr_limit=stderr_limit, stdin=stdin, stdin_chunk_count=stdin_chunk_count, stdin_chunks=stdin_chunks, stdout_limit=stdout_limit)
 
 
 @dataclass(frozen=True)

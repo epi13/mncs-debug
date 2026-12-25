@@ -7,6 +7,7 @@ target/
 .mncs/*
 !.mncs/
 !.mncs/project.json
+!.mncs/environment.json
 !.mncs/project-state.json
 !.mncs/projections.json
 !.mncs/project-evidence.json

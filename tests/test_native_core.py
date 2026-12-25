@@ -28,6 +28,26 @@ RUNTIME = Path(os.environ.get("MNCS", "/home/epi13/Documents/Projects/mncs-langu
 
 
 class NativeCoreLibraryResolutionTests(unittest.TestCase):
+    def test_linked_workspace_requires_reciprocal_registration(self):
+        from mncs_debug.native_core import default_workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary = root / "mncs-debug"
+            checkout = primary / ".worktrees" / "trial"
+            checkout.mkdir(parents=True)
+            registration = primary / ".git/worktrees/trial"
+            registration.mkdir(parents=True)
+            marker = checkout / ".git"
+            marker.write_text(f"gitdir: {registration}\n")
+            (registration / "commondir").write_text("../..\n")
+            with patch("mncs_debug.native_core.__file__", str(checkout / "mncs_debug/native_core.py")):
+                self.assertEqual(default_workspace(), checkout.parent)
+                (registration / "gitdir").write_text(str(marker) + "\n")
+                self.assertEqual(default_workspace(), root)
+                (registration / "commondir").write_text("../../other\n")
+                self.assertEqual(default_workspace(), checkout.parent)
+
     def _workspace_core(self, workspace: Path) -> Path:
         core = workspace / "mncs-debug/native/mncs/debug/debug.mncs"
         core.parent.mkdir(parents=True)

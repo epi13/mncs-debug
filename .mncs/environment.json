@@ -1,0 +1,10 @@
+{
+  "name": "mncs-debug-development",
+  "working_checkout": "current",
+  "workspace_scope": {"kind": "workspace", "repositories": ["mncs-debug"]},
+  "intent": {
+    "goal": "Develop and verify debugger capabilities in the selected mncs-debug checkout.",
+    "repositories": ["mncs-debug"],
+    "constraints": ["Preserve diagnostic evidence and restrict remediation to verified inputs."]
+  }
+}

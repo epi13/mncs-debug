@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .capabilities import capability_document
-from .native_core import NativeCoreError, decide as native_decide, default_stdlib_library
+from .native_core import NativeCoreError, decide as native_decide, default_stdlib_library, default_workspace
 from .protocol import (
     MAX_STATIC_RECORDS,
     WITNESS_SCHEMA,
@@ -98,7 +98,7 @@ def resolve_mncs(value: str | None = None) -> Path:
     env_value = os.environ.get("MNCS")
     if env_value:
         candidates.append(Path(env_value))
-    candidates.append(Path(__file__).resolve().parents[2] / "mncs-language/target/debug/mncs")
+    candidates.append(default_workspace() / "mncs-language/target/debug/mncs")
     which = shutil.which("mncs")
     if which:
         candidates.append(Path(which))

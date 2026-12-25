@@ -110,7 +110,23 @@ def _label_like(value: str) -> str:
 
 def default_workspace() -> Path:
     """Return the workspace root containing the debugger checkout."""
-    return Path(__file__).resolve().parents[2]
+    checkout = Path(__file__).resolve().parents[1]
+    # Recognize only a reciprocal, registered in-repository worktree.
+    # A directory named .worktrees alone must never redirect discovery.
+    if checkout.parent.name == ".worktrees":
+        primary = checkout.parent.parent
+        marker = checkout / ".git"
+        try:
+            prefix, sep, value = marker.read_text().strip().partition(": ")
+            gitdir = Path(value)
+            if (prefix == "gitdir" and sep and not marker.is_symlink()
+                    and gitdir.resolve(strict=True).parent == primary / ".git/worktrees"
+                    and (gitdir / "gitdir").read_text().strip() == str(marker)
+                    and (gitdir / (gitdir / "commondir").read_text().strip()).resolve() == primary / ".git"):
+                return primary.parent
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return checkout.parent
 
 
 def default_stdlib_library(workspace: Path | None = None) -> Path | None:
@@ -145,7 +161,8 @@ def _libraries(core: Path) -> list[Path]:
     configured = os.environ.get("MNCS_LIBRARY_PATH", "")
     libraries = [Path(item) for item in configured.split(os.pathsep) if item]
     parents = core.resolve().parents
-    workspace = parents[3].parent if len(parents) > 4 else default_workspace()
+    workspace = (default_workspace() if core.resolve() == default_core_path() or len(parents) <= 4
+                 else parents[3].parent)
     stdlib = default_stdlib_library(workspace)
     if stdlib is not None and stdlib not in libraries:
         libraries.append(stdlib)
@@ -243,6 +260,8 @@ def run_process(
             process_max=0,
         ),
         stdin=stdin,
+        stdin_chunks=(),
+        stdin_chunk_count=0,
         stderr_limit=stderr_limit,
         stdout_limit=stdout_limit,
     )
