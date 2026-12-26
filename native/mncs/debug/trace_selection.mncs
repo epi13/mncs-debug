@@ -1,0 +1,42 @@
+mncs 0.18;
+module mncs.debug.trace_selection;
+
+// The adapter interns comparisons as bits. Bit 0 marks a valid event,
+// bit 1 a matching kind, bits 2 and 3 the two operation references,
+// and bit 4 a sequence at or beyond the requested starting point.
+record Selection {
+    indices: [u64; 512],
+    count: u64,
+    truncated: bool,
+    complete: bool
+}
+
+fn select_events(facts: [byte; up_to 1024], by_kind: bool, by_operation: bool,
+                 by_start: bool, limit: u64, parent_complete: bool,
+                 parent_truncated: bool) -> (result: Selection) {
+    let initial: Selection = Selection {
+        indices: [0; 512], count: 0, truncated: parent_truncated,
+        complete: parent_complete && !parent_truncated && !by_kind && !by_operation && !by_start
+    };
+    iterate i over facts carrying selected: Selection = initial {
+        let flags: u64 = facts[i] as u64;
+        let keep: bool = (flags & 1) != 0
+            && (!by_kind || (flags & 2) != 0)
+            && (!by_operation || (flags & 12) != 0)
+            && (!by_start || (flags & 16) != 0);
+        next selected = append_match(selected, i, keep, limit);
+    }
+    return selected;
+}
+
+fn append_match(selected: Selection, index: u64, keep: bool, limit: u64) -> (result: Selection) {
+    if !keep { return selected; }
+    if selected.count >= limit || selected.count >= 512 {
+        return Selection { ..selected, truncated: true, complete: false };
+    }
+    return Selection {
+        ..selected,
+        indices: replace(selected.indices, selected.count, index),
+        count: selected.count +% 1
+    };
+}

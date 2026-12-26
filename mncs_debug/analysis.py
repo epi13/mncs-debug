@@ -797,35 +797,45 @@ def trace_slice(
     operation: str | None = None,
     start: int | None = None,
     limit: int = 256,
+    gen9: bool = False,
 ) -> dict[str, Any]:
     source = witness.get("trace") if isinstance(witness.get("trace"), dict) else {}
     events = source.get("events") if isinstance(source.get("events"), list) else []
-    selected: list[dict[str, Any]] = []
-    for event in events:
-        if not isinstance(event, dict):
-            continue
-        if kind and event.get("kind") != kind:
-            continue
-        runtime = event.get("location", {}).get("runtime", {}) if isinstance(event.get("location"), dict) else {}
-        if operation and not (
-            runtime.get("operation") == operation
-            or event.get("payload", {}).get("operation_identity") == operation
-        ):
-            continue
-        selected.append(event)
-    if start is not None:
-        selected = [event for event in selected if event.get("sequence", 0) >= start]
-    truncated = len(selected) > limit
-    selected = selected[:limit]
+    source_completeness = source.get("completeness") if isinstance(source.get("completeness"), dict) else {}
+    source_stream = source_completeness.get("stream") if isinstance(source_completeness.get("stream"), dict) else {}
+    source_complete = source_completeness.get("status") == "complete" or source_stream.get("status") == "complete"
+    if gen9:
+        from .trace_vm import select_events
+        selected, truncated, complete = select_events(
+            events, kind, operation, start, limit, source_complete, source.get("truncated")
+        )
+    else:
+        selected: list[dict[str, Any]] = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            if kind and event.get("kind") != kind:
+                continue
+            runtime = event.get("location", {}).get("runtime", {}) if isinstance(event.get("location"), dict) else {}
+            if operation and not (
+                runtime.get("operation") == operation
+                or event.get("payload", {}).get("operation_identity") == operation
+            ):
+                continue
+            selected.append(event)
+        if start is not None:
+            selected = [event for event in selected if event.get("sequence", 0) >= start]
+        truncated = len(selected) > limit
+        selected = selected[:limit]
+        truncated = truncated or bool(source.get("truncated"))
+        complete = (not truncated and source_complete and kind is None
+                    and operation is None and start is None)
     material = {
         "source_trace": source.get("trace_id"),
         "execution_identity": witness.get("execution_identity"),
         "events": selected,
         "filters": {"kind": kind, "operation": operation, "start": start, "limit": limit},
     }
-    source_completeness = source.get("completeness") if isinstance(source.get("completeness"), dict) else {}
-    source_stream = source_completeness.get("stream") if isinstance(source_completeness.get("stream"), dict) else {}
-    source_complete = source_completeness.get("status") == "complete" or source_stream.get("status") == "complete"
     return {
         "schema_version": TRACE_SCHEMA,
         "protocol_version": PROTOCOL_VERSION,
@@ -872,19 +882,10 @@ def trace_slice(
         "capture_policy": "query_slice",
         "bounded": True,
         "max_events": limit,
-        "truncated": truncated or bool(source.get("truncated")),
+        "truncated": truncated,
         "filters": {"kind": kind, "operation": operation, "start": start, "limit": limit},
         "completeness": {
-            "status": (
-                "complete"
-                if not truncated
-                and not source.get("truncated", False)
-                and source_complete
-                and kind is None
-                and operation is None
-                and start is None
-                else "partial"
-            ),
+            "status": "complete" if complete else "partial",
             "ordering": "preserved_from_parent_trace",
             "causality": "preserved event relationships; omitted events may be outside the slice",
         },

@@ -112,6 +112,27 @@ campaign, and `PATH`. A witness records the selected executable's digest and
 observed checkout revision, so convenience resolution never becomes an
 implicit reproducibility claim.
 
+## Gen 9 trace selection
+
+Run `bin/mncs-debug trace witness.json --gen9 --limit 128` with
+`MNCS_VM` pointing to the canonical VM. The packaged Gen 9 product
+selects event indices, applies the limit and reports completeness in MNCS.
+The adapter transports equality facts, verifies the product and projects
+the selected records. This path takes at most 1,024 events and emits at
+most 512. Out-of-range queries fail explicitly. No compiler runs at query
+time. A live program can also be debugged by operation identity without a
+Stage-0 source map. Source location claims still require correspondence.
+
+Regenerate from the Debug root after bootstrapping the sibling compiler.
+
+```bash
+python3 ../mncs-compiler/tools/gen9.py --vm "$MNCS_VM" \
+  --target mncs:0.2:function:mncs.debug.trace_selection::select_events \
+  --output /tmp/trace-selection.json native/mncs/debug/trace_selection.mncs
+cmp /tmp/trace-selection.json mncs_debug/trace_selection.artifact.json
+python3 -m pytest -q tests/test_gen9.py
+```
+
 ## Semantic protocol
 
 The initial protocol family is versioned by schema name:

@@ -273,6 +273,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     trace = sub.add_parser("trace", help="return a bounded trace or trace slice")
     trace.add_argument("witness")
+    trace.add_argument("--gen9", action="store_true", help="use the bounded native VM trace selector")
     trace.add_argument("--kind")
     trace.add_argument("--operation")
     trace.add_argument("--from", dest="start", type=int)
@@ -701,6 +702,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         raise ValueError("--limit must be between 1 and 512")
     document = trace_slice(
         witness,
+        gen9=args.gen9,
         kind=args.kind,
         operation=args.operation,
         start=args.start,
