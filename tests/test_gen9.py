@@ -69,3 +69,24 @@ class NativeDebug(unittest.TestCase):
             finally:
                 if (session / "session.json").exists():
                     close_session(session)
+
+    @unittest.skipUnless((COMPILER / ".build/gen9/stage3.elf").is_file(), "build Gen 9 first")
+    def test_cli_source_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "demo.mncs"
+            source.write_text("mncs 0.18; module demo; fn value() -> (r:u64) {return 42;}")
+            cli = Path(__file__).resolve().parents[1] / "bin/mncs-debug"
+            root = Path(folder) / "session"
+            cmd = [cli, "live", "start", "--root", root, "--gen9-source", source,
+                   "--callable", "demo::value", "--mncs-vm", VM,
+                   "--stop-op", "mncs:0.4:ssa:function:demo::value:b0:i0"]
+            try:
+                doc = json.loads(subprocess.check_output(cmd, timeout=180))
+                self.assertEqual(doc["event"]["event"], "stopped")
+                saved = json.loads((root / "compiler-correspondence.json").read_text())
+                self.assertEqual(saved["source_map"]["artifact_identity"], doc["session"]["artifact"])
+                final = continue_session(root, 120)
+                self.assertEqual(final["event"]["record"]["returned"][0]["Integer"]["value"], 42)
+            finally:
+                if (root / "session.json").is_file():
+                    close_session(root)

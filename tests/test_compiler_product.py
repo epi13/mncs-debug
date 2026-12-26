@@ -1,5 +1,7 @@
 """Direct compiler product/source-map join over the existing live VM model."""
-import importlib.util
+import os
+import subprocess
+import sys
 import json
 import tempfile
 import unittest
@@ -16,14 +18,25 @@ from mncs_debug.live import (
 from mncs_debug.targets import TargetError, load_compiler_product
 
 ROOT=Path(__file__).resolve().parents[1];WORKSPACE=ROOT.parent
-COMPILER=WORKSPACE/'mncs-compiler';VM=WORKSPACE/'mncs-vm/target/debug/mncs-vm'
+COMPILER = Path(os.environ.get("MNCS_COMPILER_CHECKOUT", WORKSPACE / "mncs-compiler"))
+VM = Path(os.environ.get("MNCS_VM", WORKSPACE / "mncs-vm/target/release/mncs-vm"))
 
-@unittest.skipUnless(VM.is_file() and (COMPILER/'.bootstrap/target/release/mncs-compiler-stage0-probe').is_file(),'selected compiler/VM not built')
+@unittest.skipUnless(VM.is_file() and (COMPILER/'.build/gen9/stage3.elf').is_file(),'selected compiler/VM not built')
 class CompilerProductTests(unittest.TestCase):
     def test_direct_source_map_stop_step_and_terminal_evidence(self):
-        spec=importlib.util.spec_from_file_location('debug_test_compiler',COMPILER/'tools/vm_provider.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as raw:
-            root=Path(raw);product=module.CompilerProvider(COMPILER).emit({'schema_version':'mncs.compiler-vm-request/1','source':str(WORKSPACE/'mncs-vm/tests/corpus/arith.mncs'),'logical_name':'arith.mncs'},root/'cache')
+            root = Path(raw)
+            request = root / "request.json"
+            request.write_text(json.dumps({
+                "schema_version": "mncs.compiler-vm-request/2",
+                "source": str(VM.parents[2] / "tests/corpus/arith.mncs"),
+                "target": "mncs:0.2:function:mncs.vmcorpus.arith.v1::add3",
+            }))
+            cmd = [sys.executable, COMPILER / "tools/vm_provider.py", "emit",
+                   "--request", request, "--cache", root / "cache"]
+            product = json.loads(subprocess.check_output(cmd, timeout=180))
+            self.assertFalse(product["cache_reused"])
+            self.assertTrue(json.loads(subprocess.check_output(cmd, timeout=180))["cache_reused"])
             correspondence=load_compiler_product(Path(product['product']))
             operations=[r for r in correspondence['source_map']['operations'] if r['correspondence'].startswith('selected-ssa') and '::add3' in r['function_identity']]
             self.assertTrue(operations)

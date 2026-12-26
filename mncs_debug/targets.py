@@ -491,5 +491,10 @@ def load_compiler_product(path: Path) -> dict[str, Any]:
     errors = validate_language_source_map(source_map)
     if errors or source_map.get("identity") != receipt["core"]["source_map_identity"]:
         raise TargetError("compiler source correspondence is invalid: " + "; ".join(errors))
+    if "artifact_identity" in source_map:
+        core = {key: value for key, value in source_map.items() if key != "identity"}
+        if (source_map["artifact_identity"] != product["artifact"]["identity"]
+                or source_map["identity"] != "sha256:" + sha256_value(core)):
+            raise TargetError("Gen 9 source map does not match compiler artifact")
     return {"artifact_path":artifact, "artifact_identity":product["artifact"]["identity"],
             "source_map":source_map, "build_receipt":receipt, "producer":evidence["producer"]}

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -338,6 +339,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     live_start = live_sub.add_parser("start", help="spawn a debug daemon and start one live execution")
     live_start.add_argument("--root", help="session directory; defaults to a fresh directory under the live root")
+    live_start.add_argument("--gen9-source", help="compile a source with Gen 9 and retain its compiler product")
+    live_start.add_argument("--dependency", action="append", default=[], help="Gen 9 dependency file, in order")
     live_start.add_argument("--compile", help="self-contained .mncs source to compile in the daemon")
     live_start.add_argument("--artifact", help="frozen mncs.vm.artifact/1 JSON file")
     live_start.add_argument("--compiler-product", help="direct compiler product and source correspondence; no source recompilation")
@@ -1330,6 +1333,34 @@ def _cmd_live(args: argparse.Namespace) -> int:
         root = _path(args.root) if args.root else default_sessions_root() / f"live-{os.getpid()}-{int(time.time())}"
         compiler_product = None
         artifact_path = _path(args.artifact) if args.artifact else None
+        if args.dependency and not args.gen9_source:
+            raise ValueError("--dependency requires --gen9-source")
+        if args.gen9_source:
+            if not args.callable or args.compile or args.artifact or args.compiler_product:
+                raise ValueError("--gen9-source needs --callable and no other program input")
+            if (root / "session.json").exists():
+                raise ValueError("session already exists")
+            compiler = Path(os.environ.get("MNCS_COMPILER_CHECKOUT",
+                                           Path(__file__).resolve().parents[2] / "mncs-compiler"))
+            root.mkdir(parents=True, exist_ok=True)
+            request = {"schema_version": "mncs.compiler-vm-request/2",
+                       "target": "mncs:0.2:function:" + args.callable,
+                       "source": str(_path(args.gen9_source)),
+                       "dependencies": [str(_path(p)) for p in args.dependency]}
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                path = Path(temp) / "request.json"
+                path.write_text(json.dumps(request))
+                env = dict(os.environ, MNCS_VM=str(resolve_mncs_vm(args.mncs_vm)))
+                env.pop("MNCS_COMPILER_PROBE", None)
+                try:
+                    proc = subprocess.run([sys.executable, compiler / "tools/vm_provider.py",
+                                           "emit", "--request", path, "--cache", root / "gen9"],
+                                          capture_output=True, text=True, timeout=args.timeout, env=env)
+                except subprocess.TimeoutExpired as exc:
+                    raise ValueError("Gen 9 build timed out") from exc
+                if proc.returncode:
+                    raise ValueError("Gen 9 refused build " + (proc.stdout or proc.stderr)[-1200:])
+                args.compiler_product = json.loads(proc.stdout)["product"]
         if args.compiler_product:
             if args.artifact or args.compile:
                 raise ValueError("--compiler-product selects its own frozen artifact")

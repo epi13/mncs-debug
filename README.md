@@ -1,5 +1,14 @@
 # mncs-debug
 
+Use `bin/mncs-debug live start --gen9-source FILE --callable MODULE::NAME`
+to build and debug a pure selected callable. Pass `--dependency FILE` for each
+imported source in dependency order. Bootstrap Gen 9 first and select the VM
+with `--mncs-vm`. For linked checkouts set `MNCS_COMPILER_CHECKOUT` and
+`MNCS_STDLIB_ROOT`. The session retains the compiler product, original
+declaration spans and an anchor at the first executable token of each
+included root function. Other operations remain addressable by SSA identity.
+The command fails if Gen 9 refuses the program.
+
 <!-- MNCS:generated:begin -->
 ## Project entry
 
