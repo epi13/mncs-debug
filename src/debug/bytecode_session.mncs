@@ -1,0 +1,104 @@
+mncs 0.19;
+
+// Canonical MNCS-native live `MNCSVM01` bytecode debugger session.
+//
+// Consumes the single authoritative VM execution engine (`mncs.vm.engine.v1`
+// via `mncs.vm.debug.v1`) without introducing a second interpreter:
+// - Verifies and decodes `MNCSVM01` bytecode (`mncs.vm.loader.v1::decode_bytecode`).
+// - Attaches a live `DebugSession` with breakpoints, single-step execution,
+//   slot/frame inspection, deterministic transition digesting, and completion.
+// - Compares debugged execution against unobserved `mncs.vm.cli.v1::run_bytecode`
+//   to guarantee debugging never silently alters execution semantics.
+module mncs.debug.bytecode_session.v1;
+
+use mncs.vm.types.v1 as types;
+use mncs.vm.authority.v1 as cap;
+use mncs.vm.loader.v1 as loader;
+use mncs.vm.engine.v1 as engine;
+use mncs.vm.debug.v1 as vmdbg;
+use mncs.vm.session.v1 as vm_sess;
+use mncs.vm.cli.v1 as vm_cli;
+
+record BytecodeDebugTrace {
+    loaded: bool,
+    load_status: u64,
+    bp_hit: bool,
+    step_stop_reason: u64,
+    inspected_slot_valid: bool,
+    inspected_slot_live: bool,
+    inspected_slot_scalar: u64,
+    halted: bool,
+    returned_scalar: u64,
+    total_steps: u64,
+    events_recorded: u64,
+    transition_digest: u64,
+    matches_unobserved: bool
+}
+
+// Attach to an `MNCSVM01` bytecode image, set a breakpoint at (fn=0, blk=0, ip=bp_ip),
+// step/continue through the authoritative VM engine, inspect a live slot, run to
+// completion, and verify semantic equivalence with unobserved execution.
+fn debug_mncsvm01_image(
+    image: [byte; up_to 4096],
+    callable_hash: u64,
+    arg0: u64,
+    arg1: u64,
+    bp_ip: u64,
+    inspect_slot_idx: u64
+) -> (result: BytecodeDebugTrace) {
+    let dec: loader.DecodeResult = loader.decode_bytecode(image);
+    if !dec.ok {
+        return BytecodeDebugTrace {
+            loaded: false, load_status: dec.status,
+            bp_hit: false, step_stop_reason: 0,
+            inspected_slot_valid: false, inspected_slot_live: false, inspected_slot_scalar: 0,
+            halted: false, returned_scalar: 0, total_steps: 0,
+            events_recorded: 0, transition_digest: 0, matches_unobserved: false
+        };
+    }
+
+    let a0: types.VmValue = types.int_value(64, false, arg0);
+    let a1: types.VmValue = types.int_value(64, false, arg1);
+    let args: [types.VmValue; up_to 16] = [a0, a1];
+    let vm0: engine.VmState = engine.init_state(
+        dec.program, 0, args, types.default_envelope(), cap.cap_env_empty(), cap.provider_table_empty()
+    );
+    let s0: vmdbg.DebugSession = vmdbg.debug_init(vm0);
+    let s1: vmdbg.DebugSession = vmdbg.set_break_on_failure(s0, true);
+    let s2: vmdbg.DebugSession = vmdbg.add_breakpoint(s1, 0, 0, bp_ip);
+
+    // Step 1 instruction, inspect the requested live slot in frame 0.
+    let s_step: vmdbg.DebugSession = vmdbg.debug_step_instruction(dec.program, s2);
+    let slot_info: vmdbg.SlotInspection = vmdbg.inspect_slot(s_step, 0, inspect_slot_idx);
+
+    // Continue to completion through the same canonical VM engine.
+    let s_done: vmdbg.DebugSession = vmdbg.debug_continue(dec.program, s_step);
+    let bp_hit_flag: bool = s_step.stop_reason == 3 || s_done.stop_reason == 3;
+    let s_final: vmdbg.DebugSession = select(
+        s_done.vm.halted, s_done, vmdbg.debug_continue(dec.program, s_done)
+    );
+
+    // Compare against unobserved execution to confirm zero semantic drift.
+    let unobs: vm_sess.ExecutionRecord = vm_cli.run_bytecode(image, callable_hash, arg0, arg1, 0, 2);
+    let same: bool = unobs.admitted
+        && s_final.vm.halted
+        && s_final.vm.outcome.kind == unobs.outcome.kind
+        && s_final.vm.returned.scalar == unobs.returned.scalar
+        && s_final.vm.usage.steps == unobs.usage.steps;
+
+    return BytecodeDebugTrace {
+        loaded: true,
+        load_status: 0,
+        bp_hit: bp_hit_flag,
+        step_stop_reason: s_step.stop_reason,
+        inspected_slot_valid: slot_info.valid,
+        inspected_slot_live: slot_info.live,
+        inspected_slot_scalar: slot_info.value.scalar,
+        halted: s_final.vm.halted,
+        returned_scalar: s_final.vm.returned.scalar,
+        total_steps: s_final.vm.usage.steps,
+        events_recorded: s_final.events_recorded,
+        transition_digest: s_final.transition_digest,
+        matches_unobserved: same
+    };
+}

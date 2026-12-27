@@ -1,0 +1,134 @@
+mncs 0.19;
+
+// Canonical MNCS-native Debugger Orchestrator integrating all 8 converted
+// Gen-10 repositories (`mncs-stdlib`, `mncs-vm`, `mncs-platform`,
+// `mncs-environment`, `mncs-forge`, `mncs-fabric`, `mncs-harness`, `mncs-debug`).
+//
+// Exposes:
+// - `parse_debug_command` (native CLI command parser)
+// - `debug_run_diagnostic_session` (standalone native ELF entry point combining
+//   debug authorization, live `MNCSVM01` bytecode stepping/slot inspection,
+//   unobserved-equivalence check, failure/pressure classification, and Harness
+//   integrated qualification handoff).
+module mncs.debug.orchestrator.v1;
+
+use mncs.debug.diagnostics.v1 as ddiag;
+use mncs.debug.bytecode_session.v1 as dbs;
+use mncs.environment.claims.v1 as env_claims;
+
+// CLI command codes:
+// 0=attach, 1=step, 2=continue, 3=break, 4=inspect, 5=trace, 6=diagnose, 7=capabilities, 8=coherence, 9=unknown
+record DebugCommand {
+    code: u64,
+    valid: bool
+}
+
+record DebugDiagnosticOutcome {
+    authorized: bool,
+    loaded: bool,
+    halted: bool,
+    inspected_slot_live: bool,
+    inspected_slot_scalar: u64,
+    returned_scalar: u64,
+    total_steps: u64,
+    transition_digest: u64,
+    matches_unobserved: bool,
+    diag_class: u64,
+    owner_surface: u64,
+    doctor_actionable: bool
+}
+
+fn parse_debug_command(cmd: [byte; up_to 32]) -> (result: DebugCommand) {
+    let w_attach: [byte; up_to 32] = [97, 116, 116, 97, 99, 104];
+    let w_step: [byte; up_to 32] = [115, 116, 101, 112];
+    let w_cont: [byte; up_to 32] = [99, 111, 110, 116, 105, 110, 117, 101];
+    let w_break: [byte; up_to 32] = [98, 114, 101, 97, 107];
+    let w_inspect: [byte; up_to 32] = [105, 110, 115, 112, 101, 99, 116];
+    let w_trace: [byte; up_to 32] = [116, 114, 97, 99, 101];
+    let w_diag: [byte; up_to 32] = [100, 105, 97, 103, 110, 111, 115, 101];
+    let w_caps: [byte; up_to 32] = [99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115];
+    let w_coh: [byte; up_to 32] = [99, 111, 104, 101, 114, 101, 110, 99, 101];
+    if cmd == w_attach { return DebugCommand { code: 0, valid: true }; }
+    if cmd == w_step { return DebugCommand { code: 1, valid: true }; }
+    if cmd == w_cont { return DebugCommand { code: 2, valid: true }; }
+    if cmd == w_break { return DebugCommand { code: 3, valid: true }; }
+    if cmd == w_inspect { return DebugCommand { code: 4, valid: true }; }
+    if cmd == w_trace { return DebugCommand { code: 5, valid: true }; }
+    if cmd == w_diag { return DebugCommand { code: 6, valid: true }; }
+    if cmd == w_caps { return DebugCommand { code: 7, valid: true }; }
+    if cmd == w_coh { return DebugCommand { code: 8, valid: true }; }
+    return DebugCommand { code: 9, valid: false };
+}
+
+fn debug_run_diagnostic_session(
+    op_class: u64,
+    has_read_right: bool,
+    has_control_right: bool,
+    image: [byte; up_to 4096],
+    callable_hash: u64,
+    arg0: u64,
+    arg1: u64,
+    bp_ip: u64,
+    inspect_slot_idx: u64
+) -> (result: DebugDiagnosticOutcome) {
+    // 1. Rights & Provenance + debug operation authorization.
+    let auth: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(
+        op_class, has_read_right, has_control_right, false, false
+    );
+    let ct: env_claims.ClaimTable = env_claims.claim_table_empty();
+    let pre: env_claims.PreflightDecision = env_claims.preflight_effect(
+        ct, 1, 2, 2, 100, has_read_right, false, 1000
+    );
+    if !auth.admitted || !pre.admitted {
+        let rep_den: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation {
+            in_construction_phase: false, timed_out: false, resource_limit_hit: false,
+            step_budget_hit: false, bytecode_malformed: false, capability_denied: true,
+            cross_backend_diverged: false, worker_disconnected: false,
+            compiler_f64_trap: false, compiler_16_bound_hit: false, platform_unsupported: false
+        });
+        return DebugDiagnosticOutcome {
+            authorized: false, loaded: false, halted: false,
+            inspected_slot_live: false, inspected_slot_scalar: 0,
+            returned_scalar: 0, total_steps: 0, transition_digest: 0,
+            matches_unobserved: false,
+            diag_class: rep_den.diag_class,
+            owner_surface: rep_den.owner_surface,
+            doctor_actionable: rep_den.doctor_actionable
+        };
+    }
+
+    // 2. Live MNCSVM01 bytecode debug session on the authoritative VM engine.
+    let tr: dbs.BytecodeDebugTrace = dbs.debug_mncsvm01_image(
+        image, callable_hash, arg0, arg1, bp_ip, inspect_slot_idx
+    );
+
+    // 3. Classify any malformed bytecode or semantic divergence for Doctor/Atlas.
+    let rep: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation {
+        in_construction_phase: false,
+        timed_out: false,
+        resource_limit_hit: false,
+        step_budget_hit: false,
+        bytecode_malformed: !tr.loaded,
+        capability_denied: false,
+        cross_backend_diverged: tr.loaded && !tr.matches_unobserved,
+        worker_disconnected: false,
+        compiler_f64_trap: false,
+        compiler_16_bound_hit: false,
+        platform_unsupported: false
+    });
+
+    return DebugDiagnosticOutcome {
+        authorized: true,
+        loaded: tr.loaded,
+        halted: tr.halted,
+        inspected_slot_live: tr.inspected_slot_live,
+        inspected_slot_scalar: tr.inspected_slot_scalar,
+        returned_scalar: tr.returned_scalar,
+        total_steps: tr.total_steps,
+        transition_digest: tr.transition_digest,
+        matches_unobserved: tr.matches_unobserved,
+        diag_class: rep.diag_class,
+        owner_surface: rep.owner_surface,
+        doctor_actionable: rep.doctor_actionable
+    };
+}

@@ -1,5 +1,7 @@
 # mncs-debug
 
+> **Gen-10 Native Convergence**: `mncs-debug` is implemented in pure MNCS (`src/debug/*.mncs`, `tests/native/*.mncs`, and `native/mncs/debug/*.mncs`) with zero maintained host-language source files. See [`docs/native-bootstrap.md`](docs/native-bootstrap.md) and [`evidence/gen10-native-debug-convergence-20261227.json`](evidence/gen10-native-debug-convergence-20261227.json).
+
 Use `bin/mncs-debug live start --gen9-source FILE --callable MODULE::NAME`
 to build and debug a pure selected callable. Pass `--dependency FILE` for each
 imported source in dependency order. Bootstrap Gen 9 first and select the VM

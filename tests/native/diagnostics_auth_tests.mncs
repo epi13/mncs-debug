@@ -1,0 +1,63 @@
+mncs 0.19;
+
+module mncs.debug.tests.diagnostics_auth;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.debug.diagnostics.v1 as ddiag;
+
+fn zero_obs() -> (result: ddiag.FailureObservation) {
+    return ddiag.FailureObservation {
+        in_construction_phase: false, timed_out: false, resource_limit_hit: false,
+        step_budget_hit: false, bytecode_malformed: false, capability_denied: false,
+        cross_backend_diverged: false, worker_disconnected: false,
+        compiler_f64_trap: false, compiler_16_bound_hit: false, platform_unsupported: false
+    };
+}
+
+test failure_classification_and_debug_authorization() -> (result: TestResult) {
+    let z: ddiag.FailureObservation = zero_obs();
+
+    // 1. Compiler f64 literal pressure -> class 10, owner 2 (mncs-compiler)
+    let r_f64: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, compiler_f64_trap: true });
+    // 2. Compiler 16-field/param parser bound -> class 11, owner 2
+    let r_16: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, compiler_16_bound_hit: true });
+    // 3. Construction timeout (e.g. RPi GCC timeout) -> class 1, construction=true, runtime=false
+    let r_ct: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, in_construction_phase: true, timed_out: true });
+    // 4. Execution timeout -> class 2, runtime=true
+    let r_et: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, timed_out: true });
+    // 5. Confirmed resource exhaustion -> class 3, owner 4 (mncs-platform)
+    let r_res: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, resource_limit_hit: true });
+    // 6. Malformed bytecode -> class 6, owner 3 (mncs-vm)
+    let r_bc: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, bytecode_malformed: true });
+    // 7. Capability admission failure -> class 7, owner 7 (mncs-forge)
+    let r_cap: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, capability_denied: true });
+    // 8. Cross-backend divergence -> class 8, owner 2 (mncs-compiler)
+    let r_div: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, cross_backend_diverged: true });
+    // 9. Worker disconnection -> class 9, owner 6 (mncs-fabric)
+    let r_disc: ddiag.DiagnosticReport = ddiag.classify_failure(ddiag.FailureObservation { ..z, worker_disconnected: true });
+
+    // Debug authorization separation:
+    let a_ro: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(0, true, false, false, false);
+    let a_ctrl_den: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(1, true, false, false, false);
+    let a_ctrl_ok: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(1, true, true, false, false);
+    let a_mut_den: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(2, true, true, false, false);
+    let a_rem_den: ddiag.DebugAuthDecision = ddiag.authorize_debug_op(3, true, true, true, false);
+
+    let ok: bool = r_f64.diag_class == 10 && r_f64.owner_surface == 2 && r_f64.is_compiler_pressure
+        && r_16.diag_class == 11 && r_16.owner_surface == 2
+        && r_ct.diag_class == 1 && r_ct.is_construction_failure && !r_ct.is_runtime_failure
+        && r_et.diag_class == 2 && r_et.is_runtime_failure
+        && r_res.diag_class == 3 && r_res.owner_surface == 4
+        && r_bc.diag_class == 6 && r_bc.owner_surface == 3
+        && r_cap.diag_class == 7 && r_cap.owner_surface == 7
+        && r_div.diag_class == 8 && r_div.owner_surface == 2
+        && r_disc.diag_class == 9 && r_disc.owner_surface == 6
+        && a_ro.admitted && a_ro.read_only_enforced
+        && !a_ctrl_den.admitted && a_ctrl_den.reason_code == 2
+        && a_ctrl_ok.admitted && !a_ctrl_ok.read_only_enforced
+        && !a_mut_den.admitted && a_mut_den.reason_code == 3
+        && !a_rem_den.admitted && a_rem_den.reason_code == 4;
+
+    return from_assertion(equals_bool(true, ok, 95101));
+}

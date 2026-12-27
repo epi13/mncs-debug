@@ -1,0 +1,108 @@
+mncs 0.19;
+
+module mncs.debug.tests.bytecode_debug;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.dag.v1 as dag;
+use mncs.vm.session.v1 as vm_sess;
+use mncs.debug.bytecode_session.v1 as dbs;
+
+fn put_u16(buf: [byte; 160], off: u64, v: u64) -> (result: [byte; 160]) {
+    let b0: [byte; 160] = replace(buf, off, (v & 255) as byte);
+    return replace(b0, off +% 1, ((v >> 8) & 255) as byte);
+}
+
+fn put_u64(buf: [byte; 160], off: u64, v: u64) -> (result: [byte; 160]) {
+    let b0: [byte; 160] = replace(buf, off, (v & 255) as byte);
+    let b1: [byte; 160] = replace(b0, off +% 1, ((v >> 8) & 255) as byte);
+    let b2: [byte; 160] = replace(b1, off +% 2, ((v >> 16) & 255) as byte);
+    let b3: [byte; 160] = replace(b2, off +% 3, ((v >> 24) & 255) as byte);
+    let b4: [byte; 160] = replace(b3, off +% 4, ((v >> 32) & 255) as byte);
+    let b5: [byte; 160] = replace(b4, off +% 5, ((v >> 40) & 255) as byte);
+    let b6: [byte; 160] = replace(b5, off +% 6, ((v >> 48) & 255) as byte);
+    return replace(b6, off +% 7, ((v >> 56) & 255) as byte);
+}
+
+fn build_alpine_page_budget_image() -> (result: [byte; 160]) {
+    let z0: [byte; 160] = [0; 160];
+    let m0: [byte; 160] = replace(z0, 0, 77);
+    let m1: [byte; 160] = replace(m0, 1, 78);
+    let m2: [byte; 160] = replace(m1, 2, 67);
+    let m3: [byte; 160] = replace(m2, 3, 83);
+    let m4: [byte; 160] = replace(m3, 4, 86);
+    let m5: [byte; 160] = replace(m4, 5, 77);
+    let m6: [byte; 160] = replace(m5, 6, 48);
+    let m7: [byte; 160] = replace(m6, 7, 49);
+
+    let c0: [byte; 160] = put_u16(m7, 40, 1);
+    let c1: [byte; 160] = put_u16(c0, 42, 1);
+    let c2: [byte; 160] = put_u16(c1, 44, 1);
+    let c3: [byte; 160] = put_u16(c2, 46, 0);
+    let c4: [byte; 160] = put_u16(c3, 48, 1);
+    let c5: [byte; 160] = put_u16(c4, 50, 0);
+
+    let f0: [byte; 160] = put_u16(c5, 52, 0);
+    let f1: [byte; 160] = put_u16(f0, 54, 2);
+    let f2: [byte; 160] = put_u16(f1, 56, 3);
+    let f3: [byte; 160] = put_u16(f2, 58, 0);
+    let f4: [byte; 160] = put_u16(f3, 60, 1);
+    let f5: [byte; 160] = put_u16(f4, 62, 0);
+    let f6: [byte; 160] = put_u16(f5, 64, 0);
+
+    let b0: [byte; 160] = put_u16(f6, 66, 0);
+    let b1: [byte; 160] = put_u16(b0, 68, 2);
+    let b2: [byte; 160] = put_u16(b1, 70, 0);
+    let b3: [byte; 160] = put_u16(b2, 72, 1);
+    let b4: [byte; 160] = put_u16(b3, 74, 0);
+    let b5: [byte; 160] = put_u16(b4, 76, 258);
+
+    let i0: [byte; 160] = put_u16(b5, 90, 4);
+    let i1: [byte; 160] = put_u16(i0, 92, 2);
+    let i2: [byte; 160] = put_u16(i1, 94, 0);
+    let i3: [byte; 160] = put_u16(i2, 96, 1);
+    let i4: [byte; 160] = put_u16(i3, 100, 4);
+    let i5: [byte; 160] = put_u16(i4, 112, 1);
+
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+    let k0: [byte; 160] = put_u64(i5, 122, fits_h);
+    let k1: [byte; 160] = put_u64(k0, 130, 1001);
+    let k2: [byte; 160] = put_u16(k1, 138, 0);
+
+    let payload: [byte; up_to 4096] = k2[40..160];
+    let dig: [byte; 32] = dag.compute_artifact_digest(payload);
+    iterate j up_to 32 carrying sealed: [byte; 160] = k2 {
+        next sealed = replace(sealed, 8 +% j, dig[j]);
+    }
+    return sealed;
+}
+
+test live_mncsvm01_step_inspect_and_equivalence() -> (result: TestResult) {
+    let img: [byte; 160] = build_alpine_page_budget_image();
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+
+    // Step 1 instruction (IntegerCompare writes slot 2 = 1), inspect slot 2, continue to halt,
+    // verify exact equivalence with unobserved execution.
+    let tr: dbs.BytecodeDebugTrace = dbs.debug_mncsvm01_image(img[0..160], fits_h, 128, 256, 1, 2);
+    return from_assertion(equals_bool(
+        true,
+        tr.loaded && tr.inspected_slot_valid && tr.inspected_slot_live
+            && tr.inspected_slot_scalar == 1
+            && tr.halted && tr.returned_scalar == 1
+            && tr.total_steps == 2 && tr.events_recorded >= 2
+            && tr.transition_digest != 0 && tr.matches_unobserved,
+        95201
+    ));
+}
+
+test malformed_mncsvm01_diagnosed_without_executing() -> (result: TestResult) {
+    let img: [byte; 160] = build_alpine_page_budget_image();
+    let bad_img: [byte; 160] = replace(img, 100, 5);
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+    let tr: dbs.BytecodeDebugTrace = dbs.debug_mncsvm01_image(bad_img[0..160], fits_h, 128, 256, 1, 2);
+    return from_assertion(equals_bool(
+        true,
+        !tr.loaded && tr.load_status == 5 && !tr.halted,
+        95202
+    ));
+}

@@ -1,0 +1,205 @@
+mncs 0.19;
+
+// Canonical MNCS-native failure classification, resource diagnosis, compiler
+// introspection pressure routing, debug authorization, and Doctor/Atlas
+// diagnostic handoff records.
+//
+// Enforces authoritative diagnostic distinctions:
+// - Construction timeout (1) is NEVER misclassified as an execution failure (2).
+// - Resource exhaustion (3) is NEVER inferred solely from timeout without
+//   resource evidence.
+// - Debugging authorization distinguishes ReadOnlyObserve(0), ExecutionControl(1),
+//   StateMutation(2), and RemoteAttach(3) without arbitrary model-specific rules.
+module mncs.debug.diagnostics.v1;
+
+// Diagnostic classes:
+// 0=None (healthy)
+// 1=ConstructionTimeout (e.g., constrained ARM64 C11/GCC bootstrap timeout)
+// 2=ExecutionTimeout
+// 3=ResourceExhaustion (confirmed by memory/step/output evidence)
+// 4=MemoryAllocationFailure
+// 5=CompilerStepBudgetExhaustion
+// 6=MalformedBytecodeArtifact
+// 7=CapabilityAdmissionFailure
+// 8=CrossBackendDivergence
+// 9=WorkerDisconnectionOrTransport
+// 10=CompilerPressureF64Lit
+// 11=CompilerPressureParser16Bound
+// 12=UnsupportedPlatformCapability
+// 13=UnknownOutcome
+
+// Responsible authoritative surfaces:
+// 0=None, 1=mncs-language, 2=mncs-compiler, 3=mncs-vm, 4=mncs-platform,
+// 5=mncs-environment, 6=mncs-fabric, 7=mncs-forge, 8=mncs-harness, 9=mncs-debug
+
+// Debug operation classes:
+// 0=ReadOnlyObserve, 1=ExecutionControl, 2=StateMutation, 3=RemoteAttach
+
+record FailureObservation {
+    in_construction_phase: bool,
+    timed_out: bool,
+    resource_limit_hit: bool,
+    step_budget_hit: bool,
+    bytecode_malformed: bool,
+    capability_denied: bool,
+    cross_backend_diverged: bool,
+    worker_disconnected: bool,
+    compiler_f64_trap: bool,
+    compiler_16_bound_hit: bool,
+    platform_unsupported: bool
+}
+
+record DiagnosticReport {
+    diag_class: u64,
+    owner_surface: u64,
+    is_construction_failure: bool,
+    is_runtime_failure: bool,
+    is_compiler_pressure: bool,
+    doctor_actionable: bool,
+    confidence_exact: bool
+}
+
+record DebugAuthDecision {
+    admitted: bool,
+    reason_code: u64,
+    // 0=ok, 1=read_right_required, 2=control_right_required, 3=mutation_right_required, 4=remote_attach_unauthorized
+    read_only_enforced: bool
+}
+
+fn classify_failure(obs: FailureObservation) -> (result: DiagnosticReport) {
+    // 1. Specific confirmed compiler pressures first.
+    if obs.compiler_f64_trap {
+        return DiagnosticReport {
+            diag_class: 10, owner_surface: 2,
+            is_construction_failure: true, is_runtime_failure: false,
+            is_compiler_pressure: true, doctor_actionable: true, confidence_exact: true
+        };
+    }
+    if obs.compiler_16_bound_hit {
+        return DiagnosticReport {
+            diag_class: 11, owner_surface: 2,
+            is_construction_failure: true, is_runtime_failure: false,
+            is_compiler_pressure: true, doctor_actionable: true, confidence_exact: true
+        };
+    }
+    if obs.step_budget_hit {
+        return DiagnosticReport {
+            diag_class: 5, owner_surface: 2,
+            is_construction_failure: obs.in_construction_phase,
+            is_runtime_failure: !obs.in_construction_phase,
+            is_compiler_pressure: true, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 2. Malformed bytecode artifact -> VM / Forge integrity boundary.
+    if obs.bytecode_malformed {
+        return DiagnosticReport {
+            diag_class: 6, owner_surface: 3,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 3. Capability admission denial -> Forge / VM authority boundary.
+    if obs.capability_denied {
+        return DiagnosticReport {
+            diag_class: 7, owner_surface: 7,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 4. Cross-backend divergence -> Compiler / VM equivalence pressure.
+    if obs.cross_backend_diverged {
+        return DiagnosticReport {
+            diag_class: 8, owner_surface: 2,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: true, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 5. Confirmed resource exhaustion (ONLY when resource_limit_hit is actually observed).
+    if obs.resource_limit_hit {
+        return DiagnosticReport {
+            diag_class: 3, owner_surface: 4,
+            is_construction_failure: obs.in_construction_phase,
+            is_runtime_failure: !obs.in_construction_phase,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 6. Construction timeout vs Execution timeout (strictly separated; never inferred as OOM).
+    if obs.timed_out && obs.in_construction_phase {
+        return DiagnosticReport {
+            diag_class: 1, owner_surface: 2,
+            is_construction_failure: true, is_runtime_failure: false,
+            is_compiler_pressure: true, doctor_actionable: true, confidence_exact: true
+        };
+    }
+    if obs.timed_out {
+        return DiagnosticReport {
+            diag_class: 2, owner_surface: 6,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 7. Worker disconnection / transport interruption -> Fabric.
+    if obs.worker_disconnected {
+        return DiagnosticReport {
+            diag_class: 9, owner_surface: 6,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    // 8. Unsupported platform capability -> Platform.
+    if obs.platform_unsupported {
+        return DiagnosticReport {
+            diag_class: 12, owner_surface: 4,
+            is_construction_failure: false, is_runtime_failure: true,
+            is_compiler_pressure: false, doctor_actionable: true, confidence_exact: true
+        };
+    }
+
+    return DiagnosticReport {
+        diag_class: 0, owner_surface: 0,
+        is_construction_failure: false, is_runtime_failure: false,
+        is_compiler_pressure: false, doctor_actionable: false, confidence_exact: true
+    };
+}
+
+// Authorize a debugging operation according to Rights & Provenance separation.
+fn authorize_debug_op(
+    op_class: u64,
+    has_read_right: bool,
+    has_control_right: bool,
+    has_mutation_right: bool,
+    has_remote_attach_right: bool
+) -> (result: DebugAuthDecision) {
+    if !has_read_right {
+        return DebugAuthDecision { admitted: false, reason_code: 1, read_only_enforced: true };
+    }
+    if op_class == 0 {
+        return DebugAuthDecision { admitted: true, reason_code: 0, read_only_enforced: true };
+    }
+    if op_class == 1 {
+        if !has_control_right {
+            return DebugAuthDecision { admitted: false, reason_code: 2, read_only_enforced: true };
+        }
+        return DebugAuthDecision { admitted: true, reason_code: 0, read_only_enforced: false };
+    }
+    if op_class == 2 {
+        if !has_mutation_right {
+            return DebugAuthDecision { admitted: false, reason_code: 3, read_only_enforced: true };
+        }
+        return DebugAuthDecision { admitted: true, reason_code: 0, read_only_enforced: false };
+    }
+    if op_class == 3 {
+        if !has_remote_attach_right {
+            return DebugAuthDecision { admitted: false, reason_code: 4, read_only_enforced: true };
+        }
+        return DebugAuthDecision { admitted: true, reason_code: 0, read_only_enforced: false };
+    }
+    return DebugAuthDecision { admitted: false, reason_code: 1, read_only_enforced: true };
+}

@@ -1,0 +1,59 @@
+{
+  "schema_version": "mncs-debug.gen10-convergence-evidence.v1",
+  "campaign": "gen10-native-debug-20261227",
+  "repository": "mncs-debug",
+  "baseline": {
+    "maintained_host_files": 38,
+    "maintained_host_lines": 16955,
+    "native_mncs_files": 5,
+    "native_mncs_lines": 1470,
+    "python_import_elapsed_ms": 30.0,
+    "python_import_peak_rss_kib": 16772
+  },
+  "after": {
+    "maintained_host_files": 0,
+    "maintained_host_lines": 0,
+    "native_mncs_files": 11,
+    "native_mncs_lines": 2204,
+    "native_test_suites": 3,
+    "native_tests_total": 6,
+    "native_tests_passed": 6,
+    "native_tests_failed": 0
+  },
+  "standalone_bytecode_debugger": {
+    "entry_point": "mncs.debug.orchestrator.v1::debug_run_diagnostic_session",
+    "vm_artifact_id": "sha256:7a3c10f627c0aa146c0272f98203bf8abd4e95228e341ca72e3790859bfecd52",
+    "vm_compile_seconds": 10.511,
+    "transitional_c11_gcc_o2_seconds": 48.269,
+    "standalone_elf_bytes": 704880,
+    "peak_rss_kib": 4164,
+    "local_debug_session_latency_ms": 1.39,
+    "local_debug_session_throughput_cps": 720.4,
+    "deterministic_transition_digest": 2526640510994631183,
+    "zero_toolchain_env": "env -i PATH=/nonexistent"
+  },
+  "heterogeneous_live_qualification": [
+    {
+      "target": "alpine-musl-x86_64",
+      "worker_id": "collamore02-alpine",
+      "outcome": "PASS",
+      "execution_record_identity": "sha256:282a3a849d14348a6cb5928befd96026a5426b31fa3482d863be0f2dc93b6cdd",
+      "end_to_end_ms": 24386.8,
+      "remote_duration_seconds": 16.785,
+      "retained_output_bytes": 146,
+      "execution_phase_env": "PATH=/nonexistent",
+      "transition_digest_parity": true
+    },
+    {
+      "target": "freebsd-amd64",
+      "worker_id": "worker-04",
+      "outcome": "PASS",
+      "execution_record_identity": "sha256:6c2e4af1babc5e7f534249038061c152bcd6e51a21a18161b4e29c4093eff011",
+      "end_to_end_ms": 12600.2,
+      "remote_duration_seconds": 1.33,
+      "retained_output_bytes": 146,
+      "execution_phase_env": "PATH=/nonexistent",
+      "transition_digest_parity": true
+    }
+  ]
+}
