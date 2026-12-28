@@ -1,10 +1,10 @@
 {
  "schema_version": "mncs-family.repository-manifest/v0alpha1",
  "repository": "mncs-debug",
- "revision": 10,
+ "revision": 11,
  "manifest_location": "in-repository",
  "authority": {
-  "note": "mncs-debug owns debugger semantics, witnesses, trace and capability truth; process/filesystem/transport code remains an explicit adapter boundary."
+  "note": "Native debugger decisions and bounded VM sessions. The external Gen-10 CLI supplies execution and typed transport."
  },
  "verification": {
   "schema_version": "mncs-family.verification-obligation-inventory/v1",
@@ -14,22 +14,22 @@
   "layout": "mncs.repository-layout/1",
   "surfaces": [
    {
-    "path": "mncs_debug/",
-    "class": "compatibility",
+    "path": "src/debug/",
+    "class": "canonical",
     "authority": "mncs-debug",
-    "note": "Host protocol, process, observation, and presentation adapters around the native debugger decision core; it is not a second semantic authority.",
+    "note": "Native VM session, authorization and diagnostic orchestration.",
     "classification": {
-     "authority": "compatibility",
+     "authority": "canonical",
      "lifecycle": "active",
-     "boundary_kind": "process",
-     "semantic_role": "compatibility-adapter"
+     "boundary_kind": "none",
+     "semantic_role": "canonical-semantic"
     }
    },
    {
-    "path": "mncs_debug/analysis.py",
+    "path": "mncs_debug/",
     "class": "compatibility",
     "authority": "mncs-debug",
-    "note": "Compatibility adapter: decodes bounded external artifacts and transports typed observations to the native decision core; it does not decide outcome or sufficiency.",
+    "note": "Retained trace selection artifact.",
     "classification": {
      "authority": "compatibility",
      "lifecycle": "active",
@@ -71,9 +71,10 @@
     "kind": "structured-debugger",
     "stability": "experimental",
     "fingerprint_sources": [
-     "mncs_debug/",
      "native/mncs/debug/",
-     "schemas/debug-capabilities.schema.json"
+     "native-applications/",
+     "bin/mncs-debug",
+     "applications/"
     ],
     "effects": [
      "verify"
@@ -81,48 +82,20 @@
     "invocation": {
      "kind": "executable",
      "path": "bin/mncs-debug",
-     "toolchain": {
-      "repository": "mncs-language",
-      "path": "target/release/mncs"
-     },
-     "toolchain_env": "MNCS"
-    }
-   },
-   {
-    "contract": "repository-remediation",
-    "version": "1",
-    "kind": "remediation-tool",
-    "stability": "experimental",
-    "fingerprint_sources": [
-     "mncs_debug/remediate.py",
-     "native-applications/",
-     "mncs_debug/generated/debug.py"
-    ],
-    "effects": [
-     "write"
-    ],
-    "invocation": {
-     "kind": "executable",
-     "path": "bin/mncs-debug",
      "fixed_argv": [
-      "remediate"
-     ],
-     "toolchain": {
-      "repository": "mncs-language",
-      "path": "target/release/mncs"
-     },
-     "toolchain_env": "MNCS"
+      "coherence"
+     ]
     }
    },
    {
     "contract": "canonical-vm-debug",
     "version": "1",
-    "kind": "compiler-correlated-live-debug",
+    "kind": "bytecode-diagnostic-session",
     "stability": "experimental",
     "fingerprint_sources": [
-     "mncs_debug/live.py",
-     "mncs_debug/targets.py",
-     "mncs_debug/cli.py"
+     "src/debug/",
+     "bin/mncs-debug",
+     "applications/"
     ],
     "effects": [
      "verify"
@@ -132,19 +105,7 @@
      "path": "bin/mncs-debug",
      "fixed_argv": [
       "live"
-     ],
-     "toolchains": {
-      "MNCS_VM": {
-       "repository": "mncs-vm",
-       "path": "target/debug/mncs-vm"
-      }
-     }
-    },
-    "artifact_contract": {
-     "artifact_schema": "mncs.vm.artifact/1",
-     "product_schema": "mncs.compiler-vm-product/1",
-     "source_correspondence_authority": "compiler",
-     "runtime_debug_protocol": "mncs.vm.debug/1"
+     ]
     }
    }
   ],
@@ -178,21 +139,87 @@
   ],
   "tests": [
    {
-    "test": "debug-tests",
+    "test": "bytecode-debug-tests",
+    "covers": [
+     "canonical-vm-debug"
+    ],
+    "obligation": "self",
+    "command": {
+     "argv": [
+      "bin/mncs-debug",
+      "bytecode-debug-tests",
+      "--step-budget",
+      "100000000",
+      "--format",
+      "json"
+     ]
+    }
+   },
+   {
+    "test": "coherence-tests",
     "covers": [
      "debugger"
     ],
     "obligation": "self",
     "command": {
      "argv": [
-      "python3",
-      "-m",
-      "unittest",
-      "discover",
-      "-s",
-      "tests",
-      "-p",
-      "test_*.py"
+      "bin/mncs-debug",
+      "coherence-tests",
+      "--step-budget",
+      "100000000",
+      "--format",
+      "json"
+     ]
+    }
+   },
+   {
+    "test": "diagnostics-auth-tests",
+    "covers": [
+     "debugger"
+    ],
+    "obligation": "self",
+    "command": {
+     "argv": [
+      "bin/mncs-debug",
+      "diagnostics-auth-tests",
+      "--step-budget",
+      "100000000",
+      "--format",
+      "json"
+     ]
+    }
+   },
+   {
+    "test": "orchestrator-integration-tests",
+    "covers": [
+     "canonical-vm-debug"
+    ],
+    "obligation": "self",
+    "command": {
+     "argv": [
+      "bin/mncs-debug",
+      "orchestrator-integration-tests",
+      "--step-budget",
+      "100000000",
+      "--format",
+      "json"
+     ]
+    }
+   },
+   {
+    "test": "live",
+    "covers": [
+     "canonical-vm-debug"
+    ],
+    "obligation": "self",
+    "command": {
+     "argv": [
+      "bin/mncs-debug",
+      "live",
+      "--args",
+      "examples/denied-session.json",
+      "--step-budget",
+      "100000000"
      ]
     }
    }

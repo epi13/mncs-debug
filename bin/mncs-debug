@@ -1,0 +1,161 @@
+#!/usr/bin/env -S mncs-gen10 run-launcher
+{
+  "schema_version": "mncs.launcher/1",
+  "descriptor": "../applications/launcher.json",
+  "step_budget": 2000000,
+  "inspect_arguments": 1,
+  "routes": {
+    "bytecode-debug-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/bytecode_debug_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "coherence-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/coherence_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "diagnostics-auth-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/diagnostics_auth_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "orchestrator-integration-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/orchestrator_integration_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "live": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/debug/orchestrator.mncs"
+        },
+        "--module",
+        "mncs.debug.orchestrator.v1",
+        "--function",
+        "debug_run_diagnostic_session",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        }
+      ]
+    },
+    "coherence": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../native-applications/debug-diagnostic-coherence.json"
+        }
+      ]
+    }
+  }
+}

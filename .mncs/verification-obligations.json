@@ -1,7 +1,7 @@
 {
   "schema_version": "mncs-family.verification-obligation-inventory/v1",
   "repository": "mncs-debug",
-  "revision": 1,
+  "revision": 2,
   "obligations": [
     {
       "identity": "mncs-debug.failure-evidence.sufficiency",
@@ -15,7 +15,7 @@
       "executor": {
         "provider": "mncs-debug",
         "kind": "diagnostic_test",
-        "entrypoint": "python3 -m unittest discover -s tests -p test_*.py"
+        "entrypoint": "bin/mncs-debug coherence-tests --step-budget 100000000 --format json"
       },
       "evidence_identity": {
         "subject_fields": ["test_execution_identity", "failure_identity"],

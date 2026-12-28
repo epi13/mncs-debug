@@ -1,0 +1,47 @@
+[
+ {
+  "integer": {
+   "value": 1
+  }
+ },
+ {
+  "boolean": {
+   "value": true
+  }
+ },
+ {
+  "boolean": {
+   "value": false
+  }
+ },
+ {
+  "sequence": {
+   "values": []
+  }
+ },
+ {
+  "integer": {
+   "value": 0
+  }
+ },
+ {
+  "integer": {
+   "value": 0
+  }
+ },
+ {
+  "integer": {
+   "value": 0
+  }
+ },
+ {
+  "integer": {
+   "value": 0
+  }
+ },
+ {
+  "integer": {
+   "value": 0
+  }
+ }
+]

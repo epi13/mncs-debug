@@ -1,0 +1,32 @@
+mncs 0.19;
+module mncs.debug.tests.coherence;
+use mncs.debug.diagnostic_coherence as dc;
+use mncs.test.assertions;
+use mncs.test.suite;
+
+fn observation(key: byte, prior: byte) -> (result: dc.DiagnosticFailure) {
+    let evidence: dc.DiagnosticEvidence = dc.DiagnosticEvidence {
+        failure_key: [prior], subject_sha: [1], request_digest: [2],
+        toolchain_identity: [3], depth: dc.DiagnosticDepth.standard,
+        witness_ref: [4], capture_complete: true
+    };
+    return dc.DiagnosticFailure {
+        failure_key: [key], failure_class: dc.DiagnosticFailureClass.runtime_failure,
+        subject_sha: [1], request_digest: [2], toolchain_identity: [3],
+        has_source: true, has_request: true, has_source_binding: true,
+        provider_available: true, requested_depth: dc.DiagnosticDepth.standard,
+        evidence_present: true, evidence: evidence
+    };
+}
+
+test only_stale_failures_consume_capture_budget() -> (result: TestResult) {
+    let report: dc.DiagnosticResult = dc.build_result(dc.DiagnosticRequest {
+        schema_version: dc.request_schema(), max_captures: 1,
+        failures: [observation(1,1), observation(2,1), observation(3,1)]
+    });
+    return from_assertion(equals_bool(true,
+        report.summary.current == 1 && report.summary.queued == 1
+        && report.summary.deferred == 1 && report.capture_queue.len == 1
+        && report.capture_queue[0] == [2] && report.diagnostics[2].deferred,
+        95401));
+}

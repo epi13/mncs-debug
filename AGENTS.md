@@ -1,10 +1,7 @@
 # mncs-debug execution contract
 
 `mncs-debug` is the canonical debugger consumer for the MNCS family. The
-semantic vocabulary and decision rules belong in `native/mncs/debug`; the
-Python files under `mncs_debug/` are deliberately narrow transport,
-filesystem, process-supervision, canonical-identity, and human-projection
-adapters.
+semantic vocabulary and decision rules belong in `native/mncs/debug`; the VM session and orchestration live in `src/debug`.
 
 Establish bounded family context and current language/Commons identities before
 searching sibling implementations. Query language capability and Commons
@@ -38,12 +35,5 @@ identified MNCS pressure, or an independent differential/reference witness.
 
 ## Local validation
 
-```bash
-python3 -m unittest discover -s tests -p 'test_*.py'
-MNCS=/path/to/mncs ./bin/mncs-debug capabilities
-```
-
-The `MNCS` path is intentionally explicit in CI and demonstrations. The
-default launcher also checks the sibling checkout used by this campaign for
-convenience, but the selected executable and its digest are always recorded
-in a witness.
+Run every command in the generated README entry with Gen-10 on PATH.
+Record the selected executable and digest in witnesses.

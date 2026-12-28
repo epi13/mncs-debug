@@ -1,5 +1,7 @@
 # CLI and machine API
 
+> Historical adapter reference. See the [current native commands](../README.md).
+
 All commands emit JSON by default. `--format text` adds a short summary only
 when an output path is supplied; the artifact itself remains JSON. Commands
 that produce an outcome preserve their artifact even when the process exit
